@@ -313,9 +313,9 @@ def expansion_slide_html(fields, images):
     Los estudiantes solo aparecen si se registraron."""
     photo = images.get('general_environment_image') or images.get('expansion_intelligence')
     size = image_size(photo) if photo else None
-    box_h = 2.78
+    box_h = 3.0
     if size:
-        width, height = fit_in_box(size[0], size[1], 12.23 - .24, box_h)
+        width, height = fit_in_box(size[0], size[1], 12.0, box_h)
         photo_html = (f'<div class="expansion-photo-box" style="width:{width:.3f}in;height:{height:.3f}in">'
                       f'{media(photo, "expansion-main-image", "Carga la foto de isócrona", "Foto de isócrona")}</div>')
     else:
@@ -343,9 +343,8 @@ def expansion_slide_html(fields, images):
 
     return f'''
         <div class="expansion-main-layout">
-            <div class="visual-card expansion-main-photo">{photo_html}
-                <div class="expansion-legend"><div class="panel-kicker">CONVENCIONES DE TIENDA</div>{convention_legend(images, 'strip')}</div>
-            </div>
+            <div class="visual-card expansion-main-photo">{photo_html}</div>
+            <div class="general-conventions"><div class="panel-kicker">CONVENCIONES DE TIENDA</div>{convention_legend(images, 'compact')}</div>
             <div class="expansion-main-panel">
                 <div class="traffic-strip"><span>TRÁFICO / 15 MIN</span><b>Peatonal {text(fields.get('pedestrian_15', '—'))}</b><b>Vehicular {text(fields.get('vehicle_15', '—'))}</b><b>Motos {text(fields.get('motorcycle_15', '—'))}</b></div>
                 <div class="expansion-columns">{column(300, False)}{column(100, True)}</div>
@@ -1243,14 +1242,14 @@ def render_with_info(fields, sheets, images):
         ['Apertura', fields.get('opening_date', '')],
     ], columns=['Hito', 'Fecha'])
 
-    def build_generator_cards(group, fallback_images=False, legacy=True):
+    def build_generator_cards(group, fallback_images=False, legacy=True, limit=4, as_list=False):
         source = fields.get(f'generator_{group}_cards', [])
         if not isinstance(source, list):
             source = []
         if not source and legacy:
             source = fields.get('generator_cards', []) if isinstance(fields.get('generator_cards', []), list) else []
         cards_out = []
-        for index, card in enumerate(source[:4], start=1):
+        for index, card in enumerate(source[:limit], start=1):
             image_key = f'generator_{group}_image_{index}'
             if fallback_images:
                 image_key = f'generator_image_{index}'
@@ -1266,12 +1265,14 @@ def render_with_info(fields, sheets, images):
                 f'<span class="generator-type">{text(card.get("type", "Residencial"))}</span>'
                 f'<strong>{number(card.get("value", 0))}</strong><span class="generator-unit">aprox.</span></div></div>'
             )
+        if as_list:
+            return cards_out, len(cards_out)
         html_out = ''.join(cards_out) or '<div class="empty-note">Registra generadores para visualizarlos aquí.</div>'
         return html_out, len(cards_out)
 
     housing_cards, housing_count = build_generator_cards('housing', fallback_images=False)
     employment_cards, employment_count = build_generator_cards('employment')
-    students_cards, students_count = build_generator_cards('students', fallback_images=False, legacy=False)
+    students_cards, students_count = build_generator_cards('students', fallback_images=False, legacy=False, limit=8, as_list=True)
     links = ' <span class="link-separator">|</span> '.join(filter(None, [
         link('Ubicación', fields.get('location_link') or fields.get('maps_link')),
         link('Video tráfico', fields.get('traffic_video_link')),
@@ -1337,7 +1338,12 @@ def render_with_info(fields, sheets, images):
 
     generator_pages = [('Entorno | Generadores Vivienda', housing_cards, housing_count), ('Entorno | Generadores Empleo', employment_cards, employment_count)]
     if students_count:  # sin generadores de estudiantes no sale la diapositiva
-        generator_pages.append(('Entorno | Generadores Estudiantes', students_cards, students_count))
+        pages_n = -(-students_count // 4)           # hasta 4 por diapositiva, repartidas parejo
+        per_page = -(-students_count // pages_n)
+        for p in range(pages_n):
+            chunk = students_cards[p * per_page:(p + 1) * per_page]
+            suffix = f' ({p + 1}/{pages_n})' if pages_n > 1 else ''
+            generator_pages.append((f'Entorno | Generadores Estudiantes{suffix}', ''.join(chunk), len(chunk)))
     for title, cards, count in generator_pages:
         slides.append(slide(title, f'''
             <div class="generator-only-layout">
@@ -1585,15 +1591,15 @@ a { color:var(--red); font-weight:800; text-decoration:none; }
     .generator-grid-large .generator-type { font-size:9pt; }
     .generator-grid-large .generator-copy strong { font-size:22pt; }
     .generator-grid-large.count-1 { grid-template-columns:1fr; height:5.95in; }
-    .generator-grid-large.count-1 .generator-card { grid-template-columns:1fr; grid-template-rows:1fr auto; min-height:5.95in; height:5.95in; gap:.18in; padding:.22in; }
-    .generator-grid-large.count-1 .generator-img { width:100%; height:100%; object-fit:cover; border-radius:.09in; }
+    .generator-grid-large.count-1 .generator-card { grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) auto; min-height:5.95in; height:5.95in; gap:.18in; padding:.22in; }
+    .generator-grid-large.count-1 .generator-img { width:100%; height:100%; min-height:0; max-height:100%; object-fit:contain; background:#F0ECE4; border-radius:.09in; }
     .generator-grid-large.count-1 .generator-copy { text-align:center; }
     .generator-grid-large.count-1 .generator-name { display:block; font-size:20pt; white-space:normal; }
     .generator-grid-large.count-1 .generator-type { font-size:12pt; }
     .generator-grid-large.count-1 .generator-copy strong { font-size:34pt; }
     .generator-grid-large.count-2 { grid-template-columns:1fr 1fr; height:5.95in; }
-    .generator-grid-large.count-2 .generator-card { grid-template-columns:1fr; grid-template-rows:1fr auto; min-height:5.95in; height:5.95in; gap:.15in; padding:.18in; }
-    .generator-grid-large.count-2 .generator-img { width:100%; height:100%; object-fit:cover; border-radius:.08in; }
+    .generator-grid-large.count-2 .generator-card { grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) auto; min-height:5.95in; height:5.95in; gap:.15in; padding:.18in; }
+    .generator-grid-large.count-2 .generator-img { width:100%; height:100%; min-height:0; max-height:100%; object-fit:contain; background:#F0ECE4; border-radius:.08in; }
     .generator-grid-large.count-2 .generator-copy { text-align:center; }
     .generator-grid-large.count-2 .generator-name { display:block; font-size:15pt; white-space:normal; }
     .generator-grid-large.count-2 .generator-type { font-size:10pt; }
@@ -1674,21 +1680,19 @@ a { color:var(--red); font-weight:800; text-decoration:none; }
     .financial-image { display:block; width:100%; height:5.25in; object-fit:contain; object-position:center; background:#F4F1EA; border-radius:.07in; }
 
 .commercial p { font-size:9pt; line-height:1.35; }
-/* --- Expansión: foto de isócrona con su leyenda al lado --- */
-.expansion-main-layout { height:6.2in; }
-.expansion-main-photo { height:3.5in; max-height:none; flex-direction:column; align-items:center; justify-content:flex-start; gap:.07in; padding:.08in .12in .07in; }
+/* --- Expansión: foto de isócrona y, debajo, la leyenda horizontal (igual que en General) --- */
+.expansion-main-layout { height:auto; gap:.1in; }
+.expansion-main-photo { height:3.2in; max-height:none; justify-content:center; padding:.1in; }
 .expansion-photo-box { flex:none; display:flex; align-items:center; justify-content:center; overflow:hidden; border-radius:.07in; }
 .expansion-photo-box .expansion-main-image { display:block; width:100%; height:100%; max-height:none; object-fit:contain; }
-.expansion-legend { flex:none; width:100%; min-width:0; }
-.expansion-legend .panel-kicker { margin:0 0 .035in .02in; }
-.expansion-legend .convention-legend.strip { gap:.05in; }
-.expansion-legend .convention-legend.strip .convention-item { grid-template-rows:.17in auto; padding:.016in .03in .022in; }
-.expansion-legend .convention-legend.strip .convention-swatch { height:.12in; }
-.expansion-legend .convention-legend.strip .convention-item span:last-child { font-size:5.6pt; }
-.convention-legend.list { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.08in .14in; }
-.convention-legend.list .convention-item { grid-template-columns:.55in 1fr; grid-template-rows:auto; gap:.1in; padding:.045in .07in; }
-.convention-legend.list .convention-swatch { height:.2in; }
-.convention-legend.list .convention-item span:last-child { font-size:7.4pt; letter-spacing:.05em; line-height:1.15; }
+.expansion-main-layout .general-conventions { margin-top:0; }
+.expansion-main-panel .traffic-strip { padding:.09in .14in; }
+.expansion-main-panel .expansion-columns { margin-top:.1in; }
+.expansion-main-panel .expansion-column-title { margin-bottom:.06in; }
+.expansion-main-panel .kpi-grid > div { min-height:.82in; padding:.1in .13in; }
+.expansion-main-panel .kpi-grid strong { margin-top:.03in; font-size:17pt; }
+.expansion-column .market-share { margin-top:.08in; padding:.08in .12in; }
+.expansion-column .market-share strong { font-size:15pt; }
 .expansion-main-panel .kpi-grid.has-students { grid-template-columns:repeat(4,1fr); }
 .expansion-main-panel .kpi-grid.has-students > div { padding:.13in .1in; }
 .expansion-main-panel .kpi-grid.has-students span { font-size:6.4pt; letter-spacing:.04em; }
