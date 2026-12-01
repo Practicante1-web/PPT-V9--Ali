@@ -32,6 +32,7 @@ IMAGE_KEYS = {
     'generator_housing_image_1', 'generator_housing_image_2', 'generator_housing_image_3', 'generator_housing_image_4',
     'generator_employment_image_1', 'generator_employment_image_2', 'generator_employment_image_3', 'generator_employment_image_4',
     'generator_students_image_1', 'generator_students_image_2', 'generator_students_image_3', 'generator_students_image_4',
+    'generator_students_image_5', 'generator_students_image_6', 'generator_students_image_7', 'generator_students_image_8',
     'extra_image_1', 'extra_image_2', 'extra_image_3', 'extra_image_4', 'extra_image_5',
 }
 FORM_WIDGET_PREFIXES = (
@@ -282,7 +283,7 @@ def populate_form_widget_state(fields):
         source_cards = source_cards if isinstance(source_cards, list) else []
         if not source_cards and group == 'housing':
             source_cards = legacy_cards
-        for index in range(1, 5):
+        for index in range(1, 9 if group == 'students' else 5):
             card = source_cards[index - 1] if index - 1 < len(source_cards) and isinstance(source_cards[index - 1], dict) else {}
             st.session_state[f's5_{group}_name{index}'] = '' if card.get('name') is None else str(card.get('name', ''))
             st.session_state[f's5_{group}_type{index}'] = card.get('type', 'Educativo' if group == 'students' else 'Residencial')
@@ -621,9 +622,9 @@ with st.expander('Solución de imagen'):
 for group, title in [('housing', 'Entorno | Generadores Vivienda'), ('employment', 'Entorno | Generadores Empleo'), ('students', 'Entorno | Generadores Estudiantes')]:
     with st.expander(title):
         cards = []
-        st.caption('Carga cuatro fotos, indica el tipo de generador y el número aproximado de estudiantes asociados. Si no cargas nada, esta diapositiva NO aparece en la presentación.' if group == 'students'
+        st.caption('Carga hasta ocho fotos (se organizan de a 4 por diapositiva), indica el tipo de generador y el número aproximado de estudiantes asociados. Si no cargas nada, esta diapositiva NO aparece en la presentación.' if group == 'students'
                    else 'Carga cuatro fotos, indica el tipo de generador y el número aproximado de viviendas o empleos asociados.')
-        for i in range(1, 5):
+        for i in range(1, 9 if group == 'students' else 5):
             st.markdown(f'**Generador {i}**')
             a, b, c, d = st.columns([2, 2, 2, 2])
             with a:
