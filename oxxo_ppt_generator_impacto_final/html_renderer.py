@@ -1220,10 +1220,35 @@ def render_with_info(fields, sheets, images):
     project_area = float(fields.get('project_area', 0) or 0)
     project_rent = float(fields.get('project_rent', 0) or 0)
     calculated_rent_m2 = round(project_rent / project_area, 1) if project_area else 0
+    # Estándar del segmento: promedio de renta ÷ promedio de área (solo tiendas con dato, ignorando ceros/vacíos)
+    def _positive_mean(df, column):
+        if column not in df:
+            return None
+        values = pd.to_numeric(df[column], errors='coerce')
+        values = values[values > 0]
+        return float(values.mean()) if len(values) else None
+
+    segment_df = d[d['SEG26'].astype(str).str.upper() == segment] if 'SEG26' in d else d.iloc[0:0]
+    # solo tiendas ABIERTAS; renta y área se promedian sobre las mismas tiendas (con ambos datos)
+    if 'ESTADO' in segment_df:
+        segment_df = segment_df[segment_df['ESTADO'].astype(str).str.strip().str.upper() == 'ABIERTA']
+    _rent_all = pd.to_numeric(segment_df['RENTA UM_NUM'], errors='coerce') if 'RENTA UM_NUM' in segment_df else None
+    _area_all = pd.to_numeric(segment_df['AREA_NUM'], errors='coerce') if 'AREA_NUM' in segment_df else None
+    if _rent_all is not None and _area_all is not None:
+        segment_df = segment_df[(_rent_all > 0) & (_area_all > 0)]
+    std_rent = _positive_mean(segment_df, 'RENTA UM_NUM')
+    std_area = _positive_mean(segment_df, 'AREA_NUM')
+    std_rent_m2 = std_rent / std_area if std_rent and std_area else None
+    # El estándar se muestra en MILES de pesos (como viene en el Book: 9.000 = $9 millones).
+    if std_rent and std_rent >= 1_000_000:   # por si algún Book trae pesos completos
+        std_rent /= 1000
+        std_rent_m2 = std_rent / std_area if std_area else None
+    def _miles1(v):
+        return '$ {:,.1f}'.format(v).replace(',', 'X').replace('.', ',').replace('X', '.')
     commercial = pd.DataFrame([
-        ['Renta', money(avg(d[d['SEG26'].astype(str).str.upper() == segment], 'RENTA UM_NUM')), money(project_rent) if project_rent else ''],
-        ['Renta / m²', money(avg(d[d['SEG26'].astype(str).str.upper() == segment], 'RENTA UM_NUM') / avg(d[d['SEG26'].astype(str).str.upper() == segment], 'AREA_NUM')) if avg(d[d['SEG26'].astype(str).str.upper() == segment], 'AREA_NUM') else '', money(calculated_rent_m2) if calculated_rent_m2 else ''],
-        ['Área (m²)', '', number(project_area) if project_area else ''],
+        ['Renta', money(std_rent) if std_rent else '', money(project_rent) if project_rent else ''],
+        ['Renta / m²', _miles1(std_rent_m2) if std_rent_m2 else '', money(calculated_rent_m2) if calculated_rent_m2 else ''],
+        ['Área (m²)', number(std_area) if std_area else '', number(project_area) if project_area else ''],
         ['Vigencia', '15', fields.get('commercial_vigencia', '')],
         ['Permanencia', 'NO', fields.get('commercial_permanencia', '')],
         ['Periodo de gracia (Dias)', '60', fields.get('commercial_gracia', '')],
@@ -1403,7 +1428,7 @@ def render_with_info(fields, sheets, images):
     commercial_extra_lines = sum(max(1, -(-len(str(value or '')) // 34)) - 1 for value in commercial['Nombre del proyecto'])
     commercial_size = '' if commercial_extra_lines <= 2 else (' compact' if commercial_extra_lines <= 9 else ' tight')  # textos largos: tabla más compacta
     slides.append(slide('Condiciones comerciales', f'''
-        <div class="commercial{commercial_size}"><div>{table_html(commercial)}</div><div><h3>Hitos del proyecto</h3>{table_html(dates)}<p>{text(fields.get('commercial_comments', ''), '')}</p></div></div>
+        <div class="commercial{commercial_size}"><div>{table_html(commercial.rename(columns={'Nombre del proyecto': (('OXXO ' + str(fields.get('project_name') or '').strip()) if str(fields.get('project_name') or '').strip() else 'Nombre del proyecto')}))}</div><div><h3>Hitos del proyecto</h3>{table_html(dates)}<p>{text(fields.get('commercial_comments', ''), '')}</p></div></div>
     ''', number=10))
 
     slides.append(financial_slide(images.get('financial_viability_image')))
