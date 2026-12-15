@@ -353,7 +353,7 @@ def expansion_slide_html(fields, images):
     '''
 
 
-SLIDE_ORDER = ['Portada', 'General', 'Solución de imagen', 'Entorno | Generadores Vivienda', 'Entorno | Generadores Empleo', 'Entorno | Generadores Estudiantes', 'Expansión | Mercado y Tráfico', 'Microsaturación adicional', 'Layout · Capex', 'Tienda Hermana', 'Networks', 'Condiciones comerciales', 'Viabilidad financiera']
+SLIDE_ORDER = ['Portada', 'General', 'Análisis de renta', 'Solución de imagen', 'Entorno | Generadores Vivienda', 'Entorno | Generadores Empleo', 'Entorno | Generadores Estudiantes', 'Expansión | Mercado y Tráfico', 'Microsaturación adicional', 'Layout · Capex', 'Tienda Hermana', 'Networks', 'Condiciones comerciales', 'Viabilidad financiera']
 
 
 def money(value):
@@ -589,6 +589,117 @@ def nearest_stores(df, point, lat_col, lon_col, limit=5):
     work = work.loc[valid].copy()
     work['_DIST_M'] = _haversine_m(point[0], point[1], lat[valid].to_numpy(), lon[valid].to_numpy())
     return work.sort_values('_DIST_M', kind='stable').head(limit).drop(columns=['_DIST_M'])
+
+
+# --- Análisis de renta por m²: tercer cuartil del mercado vs. lo que propone el especialista ------------------
+RENT_NEAREST_DEFAULT = 15          # tiendas más cercanas que se comparan (10–15)
+RENT_OK = '#2F8F46'
+RENT_BAD = '#C0262D'
+
+
+def _fmt1(value):
+    """$ 87,0 (miles de pesos por m², un decimal, formato colombiano)."""
+    return '$ {:,.1f}'.format(value).replace(',', 'X').replace('.', ',').replace('X', '.')
+
+
+def open_rent_frame(df):
+    """Tiendas ABIERTAS con renta y área válidas, con la columna _RENTA_M2 (miles de $ por m²)."""
+    if df is None or df.empty or 'RENTA UM_NUM' not in df or 'AREA_NUM' not in df:
+        return pd.DataFrame()
+    work = df.loc[:, ~df.columns.duplicated()]
+    if 'ESTADO' in work:
+        work = work[work['ESTADO'].astype(str).str.strip().str.upper() == 'ABIERTA']
+    rent = pd.to_numeric(work['RENTA UM_NUM'], errors='coerce')
+    area = pd.to_numeric(work['AREA_NUM'], errors='coerce')
+    ok = (rent > 0) & (area > 0)
+    work, rent, area = work[ok].copy(), rent[ok], area[ok]
+    if work.empty:
+        return work
+    if float(rent.median()) >= 1_000_000:      # por si algún Book trae pesos completos
+        rent = rent / 1000
+    work['_RENTA_M2'] = rent / area
+    return work
+
+
+def rent_stats(values):
+    """Mín, Q1, mediana, Q3 y máx (método QUARTIL.INC de Excel) de renta por m², ordenada de menor a mayor."""
+    ordered = np.sort(np.asarray(values, dtype=float))
+    if len(ordered) == 0:
+        return None
+    q1, med, q3 = (float(np.percentile(ordered, p)) for p in (25, 50, 75))
+    return {'n': int(len(ordered)), 'min': float(ordered[0]), 'q1': q1, 'med': med, 'q3': q3, 'max': float(ordered[-1])}
+
+
+def _nice_axis(top):
+    """Tope del eje en un número redondo (1, 2, 2.5, 5 × 10^n)."""
+    if top <= 0:
+        return 1.0
+    power = 10 ** math.floor(math.log10(top))
+    for step in (1, 2, 2.5, 5, 10):
+        if top <= step * power:
+            return step * power
+    return 10 * power
+
+
+def rent_chart_card(index, title, subtitle, stats, specialist, empty_note=''):
+    """Una tarjeta con barra horizontal: rango del mercado (mín–máx, Q1–Q3, mediana), línea del 3.er cuartil y barra del especialista."""
+    head = f'<div class="rent-num">{index}</div><div class="rent-title"><h3>{escape(title)}</h3><span>{escape(subtitle)}</span></div>'
+    if not stats:
+        return f'<div class="rent-card"><div class="rent-head">{head}</div><div class="rent-empty">{escape(empty_note)}</div></div>'
+    good = specialist <= stats['q3']
+    cls = 'ok' if good else 'bad'
+    top = _nice_axis(max(stats['max'], specialist) * 1.06)
+    pos = lambda v: max(0.0, min(100.0, v / top * 100))
+    diff = specialist - stats['q3']
+    pct = abs(diff) / stats['q3'] * 100 if stats['q3'] else 0
+    verdict = ('Por debajo del 3.er cuartil' if good else 'Por encima del 3.er cuartil')
+    detail = (f'{_fmt1(abs(diff))} ({pct:.0f} %) {"por debajo" if diff < 0 else "por encima"} del 3.er cuartil'
+              if diff != 0 else 'Igual al 3.er cuartil')
+    label_inside = pos(specialist) >= 16
+    bar_label = f'<b>{_fmt1(specialist)}</b>'
+    ticks = ''.join(f'<span style="left:{p}%">{_fmt1(top * p / 100).replace(",0", "")}</span>' for p in (0, 25, 50, 75, 100))
+    chips = ''.join(
+        f'<div{" class=hl" if key == "q3" else ""}><span>{name}</span><strong>{_fmt1(stats[key])}</strong></div>'
+        for name, key in (('Mínimo', 'min'), ('1.er cuartil', 'q1'), ('Mediana', 'med'), ('3.er cuartil', 'q3'), ('Máximo', 'max')))
+    return f'''<div class="rent-card {cls}">
+        <div class="rent-head">{head}<div class="rent-badge {cls}">{"✓" if good else "✗"} {verdict}</div></div>
+        <div class="rent-plot">
+            <div class="rent-labels"><span>Mercado · {stats['n']} tiendas</span><span>Especialista</span></div>
+            <div class="rent-area">
+                <div class="rent-q3" style="left:{pos(stats['q3']):.2f}%"><b>3.er cuartil · {_fmt1(stats['q3'])}</b></div>
+                <div class="rent-rail">
+                    <i class="rng" style="left:{pos(stats['min']):.2f}%;width:{max(pos(stats['max']) - pos(stats['min']), .6):.2f}%"></i>
+                    <i class="iqr" style="left:{pos(stats['q1']):.2f}%;width:{max(pos(stats['q3']) - pos(stats['q1']), .6):.2f}%"></i>
+                    <i class="med" style="left:{pos(stats['med']):.2f}%"></i>
+                </div>
+                <div class="rent-rail">
+                    <i class="bar {cls}" style="width:{max(pos(specialist), .8):.2f}%">{bar_label if label_inside else ''}</i>
+                    {f'<em style="left:{pos(specialist):.2f}%">{bar_label}</em>' if not label_inside else ''}
+                </div>
+                <div class="rent-line" style="left:{pos(stats['q3']):.2f}%"></div>
+                <div class="rent-axis">{ticks}</div>
+            </div>
+        </div>
+        <div class="rent-foot"><div class="rent-chips">{chips}</div><div class="rent-delta {cls}">{detail}</div></div>
+    </div>'''
+
+
+def rent_analysis_slide_html(upz_label, upz_stats, near_stats, near_n, specialist_m2, project_rent_miles, project_area, near_note):
+    upz_card = rent_chart_card(
+        1, f'Tiendas abiertas de la UPZ · {upz_label}', 'Todas las tiendas abiertas de la UPZ, ordenadas de menor a mayor',
+        upz_stats, specialist_m2, 'Hay menos de 3 tiendas abiertas con renta y área en la UPZ: no alcanza para calcular el cuartil.')
+    near_card = rent_chart_card(
+        2, f'Las {near_n} tiendas más cercanas al punto' if near_stats else 'Tiendas más cercanas al punto',
+        'Tiendas abiertas más cercanas, de cualquier UPZ', near_stats, specialist_m2, near_note)
+    return f'''
+        <div class="rent-top">
+            <div><span>Renta propuesta</span><strong>{money(project_rent_miles)}<small> miles</small></strong></div>
+            <div><span>Área</span><strong>{number(project_area)}<small> m²</small></strong></div>
+            <div class="hl"><span>Renta por m² (especialista)</span><strong>{_fmt1(specialist_m2)}<small> miles / m²</small></strong></div>
+            <p>Verde: el especialista queda <b>por debajo o igual</b> al 3.er cuartil del mercado. Rojo: queda <b>por encima</b>.
+            Valores en miles de pesos por m² (renta ÷ área), solo tiendas abiertas.</p>
+        </div>
+        {upz_card}{near_card}'''
 
 
 # --- Formato Andatti: ventas de HAMBRE desde el Excel de Power BI ---------------------
@@ -1329,6 +1440,16 @@ def render_with_info(fields, sheets, images):
         </div>
     ''', number=1, cover=True))
 
+    environment_image = images.get('general_environment_image')
+    environment_size = image_size(environment_image) if environment_image else None
+    if environment_size:   # la foto se reduce y se ajusta a su proporción real (sin recortarla)
+        env_w, env_h = fit_in_box(environment_size[0], environment_size[1], 4.5, 3.1)
+        environment_html = (f'<div class="visual-card environment-visual" style="width:{env_w + .1:.3f}in;height:{env_h + .1:.3f}in">'
+                            f'{media(environment_image, "environment-photo", "Carga la foto de isócrona", "Entorno general")}</div>')
+    else:
+        environment_html = (f'<div class="visual-card environment-visual" style="width:4.6in;height:2.6in">'
+                            f'{media(None, "environment-photo", "Carga la foto de isócrona", "Entorno general")}</div>')
+
     slides.append(slide('General', f'''
         <div class="context-row">
             <div><span>Ciudad / municipio</span><strong>{city_name}</strong></div>
@@ -1336,18 +1457,40 @@ def render_with_info(fields, sheets, images):
             <div><span>Tiendas analizadas</span><strong>{number(analyzed_count)}</strong></div>
         </div>
         <div class="general-layout{dense_class}">
-            <div class="visual-card environment-visual">
-                {media(images.get('general_environment_image'), 'environment-photo', 'Carga la foto de isócrona', 'Entorno general')}
-                <div class="visual-caption"><b>Lectura del entorno</b><span>Imagen principal del área de influencia</span></div>
+            <div class="general-left">
+                {environment_html}
+                <div class="general-conventions"><div class="panel-kicker">CONVENCIONES DE TIENDA</div>{conventions}</div>
+                <div class="panel-kicker">MEZCLA DE MERCADO</div>{table_html(pct_df, 'data-table compact-table')}
             </div>
             <div class="general-right">
-                <div class="panel-kicker">MEZCLA DE MERCADO</div>{table_html(pct_df, 'data-table compact-table')}
                 <div class="general-tables{dense_class}"><div class="table-card red-accent"><h3>Tiendas TMCB{tmc_label}</h3>{tmc_table}</div><div class="table-card blue-accent"><h3>Tiendas EXP{exp_label}</h3>{exp_table}</div></div>
                 {kpis_html}{general_note}
             </div>
         </div>
-        <div class="general-conventions"><div class="panel-kicker">CONVENCIONES DE TIENDA</div>{conventions}</div>
     ''', number=2))
+
+    sp_rent_miles = (project_rent if project_rent < 100_000 else project_rent / 1000) if project_rent else 0
+    if sp_rent_miles and project_area:   # sin renta y área del especialista no hay con qué comparar: la diapositiva no sale
+        try:
+            rent_n = max(10, min(int(fields.get('rent_nearest_count') or RENT_NEAREST_DEFAULT), 15))
+        except (TypeError, ValueError):
+            rent_n = RENT_NEAREST_DEFAULT
+        sp_m2 = sp_rent_miles / project_area
+        upz_pool = open_rent_frame(upz_df if not upz_df.empty else city_df)
+        upz_stats = rent_stats(upz_pool['_RENTA_M2']) if len(upz_pool) >= 3 else None
+        near_stats, near_note, near_count = None, '', rent_n
+        if use_distance:
+            near_pool = open_rent_frame(jun)
+            ranked = nearest_stores(near_pool, project_point, lat_col, lon_col, limit=rent_n) if not near_pool.empty else near_pool
+            if len(ranked) >= 3:
+                near_stats, near_count = rent_stats(ranked['_RENTA_M2']), len(ranked)
+            else:
+                near_note = 'No hay suficientes tiendas abiertas con renta y área cerca del punto.'
+        else:
+            near_note = 'Registra las coordenadas del punto potencial para calcular las tiendas más cercanas.'
+        upz_label = (fields.get('new_upz') if upz == 'UPZ / comuna nueva' else upz) or 'UPZ / comuna'
+        slides.append(slide('Análisis de renta', rent_analysis_slide_html(
+            str(upz_label), upz_stats, near_stats, near_count, sp_m2, sp_rent_miles, project_area, near_note), number=None))
 
     slides.append(slide('Solución de imagen', f'''
         <div class="solution-photos two-photos{' has-links' if links else ''}">
@@ -1780,6 +1923,68 @@ a { color:var(--red); font-weight:800; text-decoration:none; }
     .slide { margin:0; box-shadow:none; break-after:page; page-break-after:always; break-inside:avoid; page-break-inside:avoid; }
     .slide:last-child { break-after:auto !important; page-break-after:auto !important; }
 }
+/* --- General reorganizada: foto de isócrona más pequeña, convenciones y mezcla de mercado debajo --- */
+.general-layout { grid-template-columns:4.6in minmax(0, 1fr); gap:.2in; min-height:0; align-items:start; }
+.general-left { min-width:0; display:flex; flex-direction:column; gap:.07in; }
+.general-left .environment-visual { height:auto; margin:0 auto; padding:.05in; display:block; }
+.general-left .environment-photo { display:block; width:100%; height:100%; object-fit:contain; }
+.general-left .general-conventions { margin-top:0; padding:.04in .06in .04in; }
+.general-left .general-conventions .convention-legend { grid-template-columns:repeat(4, minmax(0, 1fr)); gap:.03in; }
+.general-left .general-conventions .convention-item { grid-template-rows:.1in auto; padding:.012in .015in .016in; }
+.general-left .general-conventions .convention-swatch { height:.1in; }
+.general-left .general-conventions .convention-item span { font-size:4.5pt; }
+.general-left .panel-kicker { margin:.02in 0 0; }
+.general-left > .compact-table th { padding:.04in .055in; }
+.general-left > .compact-table td { padding:.03in .055in; }
+/* --- Análisis de renta --- */
+.rent-top { display:flex; gap:.14in; align-items:stretch; margin:-.04in 0 .1in; }
+.rent-top > div { min-width:1.75in; padding:.06in .14in; background:#fff; border-left:4px solid var(--red); box-shadow:0 5px 12px rgba(82,16,0,.09); }
+.rent-top > div.hl { border-left-color:var(--orange); }
+.rent-top span { display:block; color:var(--muted); font-size:6.6pt; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
+.rent-top strong { display:block; margin-top:.02in; font-size:14pt; color:var(--ink); white-space:nowrap; }
+.rent-top strong small { font-size:7.5pt; color:var(--muted); font-weight:700; }
+.rent-top p { flex:1; margin:0; align-self:center; color:#5d5d5d; font-size:7.6pt; line-height:1.35; }
+.rent-card { margin-bottom:.12in; padding:.09in .16in .08in; background:#fff; border-radius:.08in; box-shadow:0 8px 18px rgba(70,25,0,.12); border-left:5px solid var(--red); }
+.rent-card.ok { border-left-color:#2F8F46; }
+.rent-card.bad { border-left-color:#C0262D; }
+.rent-head { display:flex; align-items:center; gap:.12in; }
+.rent-num { flex:none; width:.3in; height:.3in; border-radius:50%; background:var(--red); color:#fff; font-weight:900; font-size:11pt; display:flex; align-items:center; justify-content:center; }
+.rent-title { flex:1; min-width:0; }
+.rent-title h3 { margin:0; font-size:12pt; }
+.rent-title span { color:var(--muted); font-size:7.5pt; }
+.rent-badge { padding:.05in .14in; border-radius:.2in; color:#fff; font-size:8.5pt; font-weight:900; white-space:nowrap; }
+.rent-badge.ok { background:#2F8F46; }
+.rent-badge.bad { background:#C0262D; }
+.rent-plot { display:grid; grid-template-columns:1.55in minmax(0, 1fr); margin-top:.02in; }
+.rent-labels { padding-top:.27in; display:flex; flex-direction:column; gap:.14in; }
+.rent-labels span { height:.42in; display:flex; align-items:center; color:var(--ink); font-size:8pt; font-weight:800; }
+.rent-area { position:relative; padding:.27in 0 .2in; }
+.rent-q3 { position:absolute; top:0; transform:translateX(-50%); white-space:nowrap; z-index:2; }
+.rent-q3 b { display:block; padding:.02in .08in; background:#252525; color:#fff; font-size:7.4pt; border-radius:.04in; }
+.rent-line { position:absolute; top:.22in; bottom:.2in; width:0; border-left:2px dashed #252525; z-index:2; }
+.rent-rail { position:relative; height:.42in; margin-bottom:.14in; background:#F3EFE8; border-radius:.04in; }
+.rent-rail i { position:absolute; top:0; bottom:0; display:block; }
+.rent-rail .rng { top:.15in; bottom:.15in; background:#CFC8BB; border-radius:.03in; }
+.rent-rail .iqr { top:.06in; bottom:.06in; background:#8C8577; border-radius:.03in; }
+.rent-rail .med { top:.02in; bottom:.02in; width:3px; margin-left:-1.5px; background:#fff; box-shadow:0 0 0 1px #252525; }
+.rent-rail .bar { font-style:normal; left:0; display:flex; align-items:center; justify-content:flex-end; padding-right:.1in; border-radius:.04in; color:#fff; font-size:10pt; }
+.rent-rail .bar.ok { background:#2F8F46; }
+.rent-rail .bar.bad { background:#C0262D; }
+.rent-rail em { position:absolute; top:50%; transform:translateY(-50%); margin-left:.08in; font-style:normal; font-size:10pt; font-weight:900; color:var(--ink); }
+.rent-axis { position:absolute; left:0; right:0; bottom:0; height:.16in; }
+.rent-axis span { position:absolute; transform:translateX(-50%); color:var(--muted); font-size:6.5pt; white-space:nowrap; }
+.rent-axis span:last-child { transform:translateX(-100%); }
+.rent-foot { display:flex; align-items:center; justify-content:space-between; gap:.14in; margin-top:.02in; }
+.rent-chips { display:flex; gap:.08in; }
+.rent-chips > div { padding:.03in .1in; background:#FBF8F1; border-radius:.04in; }
+.rent-chips > div.hl { background:#252525; }
+.rent-chips span { display:block; color:var(--muted); font-size:5.8pt; font-weight:800; letter-spacing:.06em; text-transform:uppercase; }
+.rent-chips strong { font-size:9.5pt; color:var(--ink); }
+.rent-chips > div.hl span, .rent-chips > div.hl strong { color:#fff; }
+.rent-delta { font-size:9pt; font-weight:900; }
+.rent-delta.ok { color:#2F8F46; }
+.rent-delta.bad { color:#C0262D; }
+.rent-empty { padding:.4in .2in; color:var(--muted); font-size:10pt; text-align:center; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior:auto !important; } }
 '''
 
