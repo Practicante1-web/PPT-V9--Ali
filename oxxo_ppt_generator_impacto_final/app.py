@@ -797,3 +797,406 @@ if generate:
         mime='text/html',
         width='stretch',
     )
+from base64 import b64decode, b64encode
+from datetime import date, datetime, timezone
+import hashlib
+import hmac
+import io
+import json
+import math
+import re
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+import pandas as pd
+import requests
+import streamlit as st
+
+from data_model import read_book, values, filter_jun, summary_table
+from html_renderer import (
+    render_with_info, parse_coordinates, find_coordinate_columns,
+    parse_hambre_export, available_months, hambre_window_average, build_hambre_lookup,
+    count_hambre_matches, month_label, optimize_image, SLIDE_ORDER,
+)
+
+ROOT = Path(__file__).parent
+IMAGE_KEYS = {
+    'general_environment_image', 'expansion_map', 'solution_image_1', 'solution_image_2',
+    'expansion_intelligence', 'layout_image', 'capex_image', 'internal_image',
+    'similar_image', 'similar_image_2', 'operating_store_image', 'success_criteria_image',
+    'financial_viability_image',
+    'microsaturation_image_1', 'microsaturation_image_2', 'microsaturation_image_3', 'microsaturation_image_4', 'microsaturation_image_5',
+    'pilot_image_1', 'pilot_image_2',  # legado, ya no se usa en el formulario
+    'generator_image_1', 'generator_image_2', 'generator_image_3', 'generator_image_4',
+    'generator_housing_image_1', 'generator_housing_image_2', 'generator_housing_image_3', 'generator_housing_image_4',
+    'generator_employment_image_1', 'generator_employment_image_2', 'generator_employment_image_3', 'generator_employment_image_4',
+    'generator_students_image_1', 'generator_students_image_2', 'generator_students_image_3', 'generator_students_image_4',
+    'generator_students_image_5', 'generator_students_image_6', 'generator_students_image_7', 'generator_students_image_8',
+    'extra_image_1', 'extra_image_2', 'extra_image_3', 'extra_image_4', 'extra_image_5',
+}
+FORM_WIDGET_PREFIXES = (
+    'book_', 's1_', 's2_', 's3_', 's4_', 's5_', 's6_', 's7_', 's8_', 's9_',
+    's10_', 's11_', 's12_', 's13_', 'pilot_',
+)
+
+st.set_page_config(page_title='OXXO | Generar presentación', layout='wide')
+st.title('OXXO · Generador de presentación expansión')
+st.caption('Book.xlsx se carga automáticamente desde el proyecto. Usa JSON para guardar o restaurar la información registrada.')
+
+
+@st.cache_data
+def load_book(source):
+    return read_book(source)
+
+
+def as_bytes(value):
+    """Normalize Streamlit uploads and imported image values to raw bytes."""
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        return value
+    if hasattr(value, 'getvalue'):
+        return value.getvalue()
+    return None
+
+
+def json_filename(fields):
+    """Build a filesystem-safe JSON filename from the short date and project name."""
+    project_name = str(fields.get('project_name', '') or '').strip()
+    project_name = re.sub(r'[^\w.-]+', '_', project_name, flags=re.UNICODE).strip('._')
+    project_name = project_name or 'sin_nombre'
+    short_date = date.today().strftime('%d-%m-%y')
+    return f'{short_date}_{project_name}.json'
+
+
+def json_safe(value):
+    """Convert form state to strict JSON-compatible values."""
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(key): json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    return str(value)
+
+
+def encode_image(value, filename=''):
+    data = as_bytes(value)
+    if not data:
+        return None
+    return {
+        'name': filename or 'imagen',
+        'data_base64': b64encode(data).decode('ascii'),
+    }
+
+
+def decode_image(value):
+    """Decode current, legacy and data-URL image values stored in JSON."""
+    if isinstance(value, dict):
+        encoded = next(
+            (value.get(key) for key in ('data_base64', 'base64', 'data', 'content', 'src') if value.get(key)),
+            '',
+        )
+    else:
+        encoded = value
+    if not encoded:
+        return None
+    if isinstance(encoded, bytes):
+        return encoded
+    if not isinstance(encoded, str):
+        return None
+    if encoded.startswith('data:') and ',' in encoded:
+        encoded = encoded.split(',', 1)[1]
+    try:
+        compact = ''.join(encoded.split())
+        return b64decode(compact.encode('ascii'), validate=True)
+    except Exception:
+        return None
+
+
+def build_json_payload(fields, images, image_names):
+    exported_images = {}
+    has_layout_image = bool(images.get('layout_image'))
+    for key, value in images.items():
+        # Desde esta versión la slide 6 tiene una sola imagen.
+        if key == 'capex_image' and has_layout_image:
+            continue
+        export_key = 'layout_image' if key == 'capex_image' else key
+        encoded = encode_image(value, image_names.get(key, ''))
+        if encoded:
+            exported_images[export_key] = encoded
+    payload = {
+        'format': 'oxxo-presentation-data',
+        'version': 1,
+        'exported_at': datetime.now(timezone.utc).isoformat(),
+        'book_source': 'Book.xlsx incluido en el proyecto',
+        'fields': json_safe(fields),
+        'images': exported_images,
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode('utf-8')
+
+
+def restore_images(imported_images):
+    """Restore image bytes and filenames from current or legacy JSON payloads."""
+    if not isinstance(imported_images, dict):
+        return {}, {}
+    restored_images = {}
+    restored_image_names = {}
+    for key, raw in imported_images.items():
+        decoded = decode_image(raw)
+        if decoded is None:
+            continue
+        # Compatibilidad: la antigua foto de CAPEX se conserva como
+        # la única imagen de la nueva slide 6 si no hay otra de layout.
+        if key == 'capex_image' and 'layout_image' in imported_images:
+            continue
+        target_key = 'layout_image' if key == 'capex_image' else key
+        if key == 'capex_image' and target_key != key:
+            image_name = 'imagen de slide 6'
+        else:
+            image_name = raw.get('name', 'imagen') if isinstance(raw, dict) else 'imagen'
+        restored_images[target_key] = decoded
+        restored_image_names[target_key] = image_name
+    return restored_images, restored_image_names
+
+
+SPECIALISTS = [
+    'ANDRES DUQUE RESTREPO', 'JURY CAROLINA GONZALEZ GOMEZ', 'JENNY ACUNA ROJAS',
+    'LINA DIAZ ORTIZ', 'MARTHA LILIANA LOPEZ CANDAMIL', 'JORGE GRANADOS',
+    'CARLOS BOLAÑOS DIAZ', 'ALEJANDRA ROJAS ROMERO',
+    'LAURA SOFÍA VECINO MARRUGO', 'TATIANA NIÑO CRUZ', 'DANIEL FELIPE ALVAREZ',
+    'STEFANIA BABATIVA MORENO', 'SEBASTIAN APONTE CARVAJAL', 'VALENTINA VALENCIA',
+    'JAIME GUTIERREZ PEREZ', 'CRISTIAN FORERO', 'DIANA BAUTISTA',
+    'LINA PARRA', 'MATEO RIOS', 'FELIPE VASQUEZ', 'DEERLY CALDERON', 'FELIPE PULIDO', 'YURANI BABATIVA', 'HECTOR DUQUE', 'NICOLAS CACERES',
+]
+# Especialistas del formato Andatti (ventas solo de HAMBRE): ven el bloque «Formato Andatti» y necesitan la clave.
+ANDATTI_SPECIALISTS = ('LAURA SOFÍA VECINO MARRUGO', 'DEERLY CALDERON')
+TEXT_POSITIONS = ['Debajo de la imagen', 'A la derecha de la imagen']
+GENERATOR_TYPES = ['Administrativo', 'Residencial', 'Comercial', 'Industrial', 'Educativo', 'Salud', 'Transporte masivo']
+YES_NO = ['SI', 'NO']
+IPC_OPTIONS = ['PLANO', '+1', '+2', '+3']
+MONTHS = ['', 'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE']
+
+FORM_WIDGET_DEFAULTS = {
+    'book_city': ('city', ''),
+    'book_upz': ('upz', ''),
+    's1_regional': ('regional', 'Centro'),
+    's1_project': ('project_name', ''),
+    's1_segment': ('segment', 'Base'),
+    's1_specialist': ('specialist', SPECIALISTS[0]),
+    's1_address': ('address', ''),
+    's1_maps': ('maps_link', ''),
+    's2_new_city': ('new_city', ''),
+    's2_new_upz': ('new_upz', ''),
+    's2_comments': ('plan_comments', ''),
+    's2_coords': ('project_coordinates', ''),
+    's2_nearest_count': ('nearest_count', 5),
+    's2_fill_upz': ('fill_other_upz', False),
+    's3_comments': ('plan_comments', ''),
+    's4_desc': ('point_description', ''),
+    's4_location': ('location_link', ''),
+    's4_street': ('streetview_link', ''),
+    's4_video': ('traffic_video_link', ''),
+    's5_pedestrian': ('pedestrian_15', ''),
+    's5_vehicle': ('vehicle_15', ''),
+    's5_motorcycle': ('motorcycle_15', ''),
+    's5_generator': ('generator_type', GENERATOR_TYPES[0]),
+    's6_comments': ('capex_comments', ''),
+    's8_open_store': ('book_store', ''),
+    's8_comments': ('similar_comments', ''),
+    's8_link': ('similar_store_link', ''),
+    's10_signature': ('signature', ''),
+    's10_delivery': ('delivery_date', ''),
+    's10_opening': ('opening_date', ''),
+    's10_comments': ('commercial_comments', ''),
+    's12_microsaturation_enabled': ('microsaturation_enabled', 'No'),
+}
+
+COMMERCIAL_WIDGET_DEFAULTS = {
+    's10_commercial_vigencia': ('commercial_vigencia', ''),
+    's10_commercial_permanencia': ('commercial_permanencia', ''),
+    's10_commercial_gracia': ('commercial_gracia', ''),
+    's10_commercial_preop': ('commercial_preop', ''),
+    's10_commercial_ipc': ('commercial_ipc', ''),
+    's10_commercial_operacion': ('commercial_operacion', ''),
+    's10_commercial_alcohol': ('commercial_alcohol', ''),
+    's10_commercial_prima': ('commercial_prima', ''),
+    's10_commercial_anticipo': ('commercial_anticipo', ''),
+    's10_commercial_clausulas': ('commercial_clausulas', ''),
+    's10_commercial_restricciones': ('commercial_restricciones', ''),
+}
+
+NUMERIC_WIDGET_DEFAULTS = {
+    's5_housing_100': 'housing_100',
+    's5_housing_300': 'housing_300',
+    's5_jobs_100': 'jobs_100',
+    's5_jobs_300': 'jobs_300',
+    's5_students_100': 'students_100',
+    's5_students_300': 'students_300',
+    's10_project_rent': 'project_rent',
+    's10_project_area': 'project_area',
+}
+
+
+def clear_form_widget_state():
+    """Remove prior widget state so an imported presentation can replace it."""
+    for key in list(st.session_state.keys()):
+        if key.startswith(FORM_WIDGET_PREFIXES):
+            del st.session_state[key]
+
+
+def _nonnegative_float(value, default=0.0, maximum=None):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = default
+    if not math.isfinite(number):
+        number = default
+    number = max(default, number)
+    if maximum is not None:
+        number = min(maximum, number)
+    return number
+
+
+def populate_form_widget_state(fields):
+    """Push imported field values into the exact keys used by Streamlit widgets."""
+    fields = fields if isinstance(fields, dict) else {}
+    for widget_key, (field_key, default) in FORM_WIDGET_DEFAULTS.items():
+        value = fields.get(field_key, default)
+        st.session_state[widget_key] = default if value is None else value
+
+    for widget_key, (field_key, default) in COMMERCIAL_WIDGET_DEFAULTS.items():
+        value = fields.get(field_key, default)
+        st.session_state[widget_key] = default if value is None else value
+
+    for widget_key, field_key in NUMERIC_WIDGET_DEFAULTS.items():
+        st.session_state[widget_key] = _nonnegative_float(fields.get(field_key, 0.0))
+
+    legacy_cards = fields.get('generator_cards', []) if isinstance(fields.get('generator_cards', []), list) else []
+    groups = [('housing', fields.get('generator_housing_cards', [])), ('employment', fields.get('generator_employment_cards', [])), ('students', fields.get('generator_students_cards', []))]
+    for group, source_cards in groups:
+        source_cards = source_cards if isinstance(source_cards, list) else []
+        if not source_cards and group == 'housing':
+            source_cards = legacy_cards
+        for index in range(1, 9 if group == 'students' else 5):
+            card = source_cards[index - 1] if index - 1 < len(source_cards) and isinstance(source_cards[index - 1], dict) else {}
+            st.session_state[f's5_{group}_name{index}'] = '' if card.get('name') is None else str(card.get('name', ''))
+            st.session_state[f's5_{group}_type{index}'] = card.get('type', 'Educativo' if group == 'students' else 'Residencial')
+            st.session_state[f's5_{group}_val{index}'] = _nonnegative_float(card.get('value', 0.0))
+            if group == 'housing':
+                st.session_state[f's5_name{index}'] = st.session_state[f's5_{group}_name{index}']
+                st.session_state[f's5_type{index}'] = st.session_state[f's5_{group}_type{index}']
+                st.session_state[f's5_val{index}'] = st.session_state[f's5_{group}_val{index}']
+
+    valid_months = ('', 'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE')
+    for field_key in ('signature', 'delivery_date', 'opening_date'):
+        saved_month = str(fields.get(field_key, '') or '').upper()
+        st.session_state[f's10_{field_key}'] = saved_month if saved_month in valid_months else ''
+    microsaturation = fields.get('microsaturation_enabled', 'No')
+    st.session_state['s12_microsaturation_enabled'] = microsaturation if microsaturation in ('No', 'Sí') else 'No'
+
+
+def image_uploader(label, key, widget_key):
+    """Guarda las imágenes subidas como bytes (para que sobrevivan al JSON y a las recargas). Al subirlas se reducen sin que se note."""
+    uploaded = st.file_uploader(label, type=['png', 'jpg', 'jpeg', 'webp'], key=widget_key)
+    if uploaded is not None:
+        raw = uploaded.getvalue()
+        signature = (uploaded.name, len(raw), hashlib.sha1(raw).hexdigest())
+        if st.session_state.image_sources.get(key) != signature:  # solo cuando es una imagen nueva, no en cada recarga
+            optimized, report = optimize_image(raw)
+            st.session_state.images[key] = optimized
+            st.session_state.image_names[key] = uploaded.name
+            st.session_state.image_sources[key] = signature
+            st.session_state.image_savings[key] = (report['before'], report['after'])
+    elif key not in st.session_state.images:
+        st.session_state.images[key] = None
+    if st.session_state.images.get(key):
+        image_name = st.session_state.image_names.get(key, 'cargada desde JSON')
+        before, after = st.session_state.image_savings.get(key, (0, 0))
+        note = f' ({before / 1e6:.1f} MB → {after / 1e6:.1f} MB)' if before and after and after < before * 0.95 else ''
+        st.caption(f'Imagen registrada: {image_name}{note}')
+        st.image(st.session_state.images[key], caption='Vista previa de la imagen recuperada', width='stretch')
+
+
+def andatti_key_status(entered):
+    """'ok', 'wrong' o 'not_configured'. La clave vive en los Secrets de Streamlit Cloud (andatti_key), NUNCA en el código."""
+    try:
+        expected = st.secrets.get('andatti_key')
+    except Exception:  # no hay secrets configurados
+        expected = None
+    if not expected:
+        return 'not_configured'
+    return 'ok' if hmac.compare_digest(str(entered or '').encode('utf-8'), str(expected).encode('utf-8')) else 'wrong'
+
+
+def hambre_url_from_secrets():
+    """Enlace compartido del Excel de HAMBRE (clave «hambre_url» en los Secrets de Streamlit Cloud, NO en el código)."""
+    try:
+        url = st.secrets.get('hambre_url')
+    except Exception:  # no hay secrets configurados
+        url = None
+    return str(url).strip() if url else ''
+
+
+def sharepoint_download_url(url):
+    """Agrega download=1 al enlace compartido para que SharePoint entregue el archivo y no la página de vista previa."""
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != 'download']
+    query.append(('download', '1'))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
+@st.cache_data(ttl=900, show_spinner='Descargando las ventas de HAMBRE…')
+def download_hambre(url):
+    """Descarga el Excel del enlace compartido (se vuelve a descargar cada 15 minutos). Lanza ValueError con un mensaje claro si no se puede."""
+    try:
+        response = requests.get(sharepoint_download_url(url), timeout=40, allow_redirects=True,
+                                headers={'User-Agent': 'Mozilla/5.0 (generador-presentaciones-oxxo)'})
+    except requests.RequestException as exc:
+        raise ValueError(f'No hubo conexión con el enlace ({type(exc).__name__}).') from exc
+    if response.status_code != 200:
+        raise ValueError(f'El enlace respondió con error {response.status_code}. ¿Venció o dejó de ser público?')
+    data = response.content
+    if len(data) > 60_000_000:
+        raise ValueError('El archivo del enlace es demasiado grande.')
+    if not data.startswith(b'PK'):  # un .xlsx es un archivo zip
+        raise ValueError('El enlace devolvió una página web en vez del Excel. ¿Pide iniciar sesión o ya no es público?')
+    return data
+
+
+def project_hambre_file():
+    """Archivo de ventas de HAMBRE guardado junto a app.py (como el Book.xlsx), si existe."""
+    for name in ('Hambre.xlsx', 'Hambre.csv'):
+        path = ROOT / name
+        if path.exists():
+            return path
+    return None
+
+
+@st.cache_data(show_spinner=False)
+def read_hambre_file(name, data):
+    """Lee el Excel (.xlsx) o CSV exportado de Power BI como tabla cruda, sin encabezado."""
+    buffer = io.BytesIO(data)
+    if str(name).lower().endswith('.csv'):
+        last_error = None
+        for encoding in ('utf-8-sig', 'latin-1'):
+            try:
+                buffer.seek(0)
+                return pd.read_csv(buffer, header=None, sep=None, engine='python', encoding=encoding, dtype=object)
+            except UnicodeDecodeError as exc:
+                last_error = exc
+        raise ValueError(f'No pude leer el CSV: {last_error}')
+    return pd.read_excel(buffer, header=None, dtype=object)
+
+
+if 'fields' not in st.session_state:
+    st.session_state.fields = {'created_at': date.today().strftime('%d/%m/%Y')}
+if 'images' not in st.session_state:
+    st.session_state.images = {}
+if 'image_names' not in st.session_state:
+    st.session_state.image_names = {}
+if 'image_sources' not in st.
