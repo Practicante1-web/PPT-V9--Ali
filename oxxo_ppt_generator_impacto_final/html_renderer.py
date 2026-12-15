@@ -1440,16 +1440,6 @@ def render_with_info(fields, sheets, images):
         </div>
     ''', number=1, cover=True))
 
-    environment_image = images.get('general_environment_image')
-    environment_size = image_size(environment_image) if environment_image else None
-    if environment_size:   # la foto se reduce y se ajusta a su proporción real (sin recortarla)
-        env_w, env_h = fit_in_box(environment_size[0], environment_size[1], 4.5, 3.1)
-        environment_html = (f'<div class="visual-card environment-visual" style="width:{env_w + .1:.3f}in;height:{env_h + .1:.3f}in">'
-                            f'{media(environment_image, "environment-photo", "Carga la foto de isócrona", "Entorno general")}</div>')
-    else:
-        environment_html = (f'<div class="visual-card environment-visual" style="width:4.6in;height:2.6in">'
-                            f'{media(None, "environment-photo", "Carga la foto de isócrona", "Entorno general")}</div>')
-
     slides.append(slide('General', f'''
         <div class="context-row">
             <div><span>Ciudad / municipio</span><strong>{city_name}</strong></div>
@@ -1457,16 +1447,17 @@ def render_with_info(fields, sheets, images):
             <div><span>Tiendas analizadas</span><strong>{number(analyzed_count)}</strong></div>
         </div>
         <div class="general-layout{dense_class}">
-            <div class="general-left">
-                {environment_html}
-                <div class="general-conventions"><div class="panel-kicker">CONVENCIONES DE TIENDA</div>{conventions}</div>
-                <div class="panel-kicker">MEZCLA DE MERCADO</div>{table_html(pct_df, 'data-table compact-table')}
+            <div class="visual-card environment-visual">
+                {media(images.get('general_environment_image'), 'environment-photo', 'Carga la foto de isócrona', 'Entorno general')}
+                <div class="visual-caption"><b>Lectura del entorno</b><span>Imagen principal del área de influencia</span></div>
             </div>
             <div class="general-right">
+                <div class="panel-kicker">MEZCLA DE MERCADO</div>{table_html(pct_df, 'data-table compact-table')}
                 <div class="general-tables{dense_class}"><div class="table-card red-accent"><h3>Tiendas TMCB{tmc_label}</h3>{tmc_table}</div><div class="table-card blue-accent"><h3>Tiendas EXP{exp_label}</h3>{exp_table}</div></div>
                 {kpis_html}{general_note}
             </div>
         </div>
+        <div class="general-conventions"><div class="panel-kicker">CONVENCIONES DE TIENDA</div>{conventions}</div>
     ''', number=2))
 
     sp_rent_miles = (project_rent if project_rent < 100_000 else project_rent / 1000) if project_rent else 0
