@@ -13,7 +13,7 @@ import pandas as pd
 import requests
 import streamlit as st
 
-from data_model import read_book, values, filter_jun, summary_table
+from data_model import read_book, values, filter_jun, summary_table, missing_jun_columns
 from html_renderer import (
     render_with_info, parse_coordinates, find_coordinate_columns,
     parse_hambre_export, available_months, hambre_window_average, build_hambre_lookup,
@@ -42,12 +42,17 @@ FORM_WIDGET_PREFIXES = (
 
 st.set_page_config(page_title='OXXO | Generar presentación', layout='wide')
 st.title('OXXO · Generador de presentación expansión')
-st.caption('Book.xlsx se carga automáticamente desde el proyecto. Usa JSON para guardar o restaurar la información registrada.')
+st.caption('El Book se carga automáticamente (enlace de los Secrets o Book.xlsx del proyecto). Usa JSON para guardar o restaurar la información registrada.')
 
 
 @st.cache_data
 def load_book(source):
     return read_book(source)
+
+
+@st.cache_data(show_spinner='Leyendo el Book…')
+def load_book_bytes(data):
+    return read_book(io.BytesIO(data))
 
 
 def as_bytes(value):
@@ -351,9 +356,27 @@ def sharepoint_download_url(url):
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
+def book_url_from_secrets():
+    """Enlace compartido del Book (clave «book_url» en los Secrets de Streamlit Cloud, NO en el código). Si no existe se usa el Book.xlsx del proyecto."""
+    try:
+        url = st.secrets.get('book_url')
+    except Exception:  # no hay secrets configurados
+        url = None
+    return str(url).strip() if url else ''
+
+
+@st.cache_data(ttl=900, show_spinner='Descargando el Book actualizado…')
+def download_book(url):
+    return fetch_shared_excel(url)
+
+
 @st.cache_data(ttl=900, show_spinner='Descargando las ventas de HAMBRE…')
 def download_hambre(url):
-    """Descarga el Excel del enlace compartido (se vuelve a descargar cada 15 minutos). Lanza ValueError con un mensaje claro si no se puede."""
+    return fetch_shared_excel(url)
+
+
+def fetch_shared_excel(url):
+    """Descarga el Excel del enlace compartido (la descarga se repite cada 15 minutos). Lanza ValueError con un mensaje claro si no se puede."""
     try:
         response = requests.get(sharepoint_download_url(url), timeout=40, allow_redirects=True,
                                 headers={'User-Agent': 'Mozilla/5.0 (generador-presentaciones-oxxo)'})
@@ -455,15 +478,33 @@ with st.sidebar:
     st.divider()
     st.header('Datos desde Book')
     book_path = ROOT / 'Book.xlsx'
-    if book_path.exists():
-        sheets = load_book(book_path)
+    sheets, jun, book_source = {}, None, ''
+    book_url = book_url_from_secrets()
+    if book_url:  # el Book se baja del enlace guardado en los Secrets: así no hay que subirlo a GitHub cada vez
+        try:
+            sheets, book_source = load_book_bytes(download_book(book_url)), 'enlace de SharePoint (se actualiza solo cada 15 min)'
+        except Exception as exc:
+            st.warning(f'No pude leer el Book del enlace ({exc}). Uso el Book.xlsx guardado en el proyecto.')
+    if not sheets and book_path.exists():
+        try:
+            sheets, book_source = load_book(book_path), 'Book.xlsx guardado en el proyecto'
+        except Exception as exc:
+            st.error(f'No pude leer el Book.xlsx del proyecto: {exc}')
+    if sheets:
         jun = sheets.get('JUN')
-        if jun is not None:
-            st.success(f'Book cargado automáticamente · {len(jun):,} tiendas')
-    else:
-        sheets = {}
-        jun = None
-        st.warning('No se encontró Book.xlsx dentro del proyecto.')
+        missing = missing_jun_columns(jun)
+        if missing:
+            st.error('A la hoja JUN del Book le faltan columnas que la app necesita: ' + ', '.join(missing) + '.')
+            sheets, jun = {}, None
+        else:
+            opened = int(jun['ESTADO'].astype(str).str.strip().str.upper().eq('ABIERTA').sum())
+            st.success(f'Book cargado · {len(jun):,} tiendas ({opened:,} abiertas)')
+            st.caption(f'Fuente: {book_source}.')
+            if book_url and st.button('Actualizar el Book ahora', key='refresh_book'):
+                download_book.clear()
+                st.rerun()
+    elif not book_url:
+        st.warning('No se encontró Book.xlsx dentro del proyecto ni «book_url» en los Secrets.')
 
     open_stores = values(
         jun[jun['ESTADO'].astype(str).str.upper().str.contains('ABIERTA', na=False)],
