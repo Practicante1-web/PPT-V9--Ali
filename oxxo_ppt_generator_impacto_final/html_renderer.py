@@ -354,7 +354,7 @@ def expansion_slide_html(fields, images):
     '''
 
 
-SLIDE_ORDER = ['Portada', 'General', 'Análisis de renta', 'Entorno | Generadores Vivienda', 'Entorno | Generadores Empleo', 'Entorno | Generadores Estudiantes', 'Expansión | Mercado y Tráfico', 'Microsaturación adicional', 'Tienda Hermana', 'Networks', 'Condiciones comerciales', 'Viabilidad financiera']
+SLIDE_ORDER = ['Portada', 'General', 'Análisis de renta', 'Solución de imagen', 'Entorno | Generadores Vivienda', 'Entorno | Generadores Empleo', 'Entorno | Generadores Estudiantes', 'Expansión | Mercado y Tráfico', 'Microsaturación adicional', 'Layout · Capex', 'Tienda Hermana', 'Networks', 'Condiciones comerciales', 'Viabilidad financiera']
 
 
 def money(value):
@@ -1465,6 +1465,11 @@ def render_with_info(fields, sheets, images):
     housing_cards, housing_count = build_generator_cards('housing', fallback_images=False)
     employment_cards, employment_count = build_generator_cards('employment')
     students_cards, students_count = build_generator_cards('students', fallback_images=False, legacy=False, limit=8, as_list=True)
+    links = ' <span class="link-separator">|</span> '.join(filter(None, [
+        link('Ubicación', fields.get('location_link') or fields.get('maps_link')),
+        link('Video tráfico', fields.get('traffic_video_link')),
+        link('Street View', fields.get('streetview_link')),
+    ]))
 
     city_name = text(fields.get('new_city', 'Ciudad') if city == 'Ciudad nueva' else city or fields.get('new_city', 'Ciudad'))
     upz_name = text(fields.get('new_upz', 'UPZ / comuna') if upz == 'UPZ / comuna nueva' else upz or fields.get('new_upz', 'UPZ / comuna'))
@@ -1537,6 +1542,18 @@ def render_with_info(fields, sheets, images):
         slides.append(slide('Análisis de renta', rent_analysis_slide_html(
             str(upz_label), upz_stats, near_stats, near_count, sp_m2, sp_rent_miles, project_area, near_note), number=None))
 
+    slides.append(slide('Solución de imagen', f'''
+        <div class="solution-photos two-photos{' has-links' if links else ''}">
+            <div>{media(images.get('solution_image_1'), 'photo-large', 'Carga la foto inicial del local', 'Foto inicial local')}</div>
+            <div>{media(images.get('solution_image_2'), 'photo-large', 'Carga la foto solución de imagen', 'Foto solución de imagen')}</div>
+        </div>
+        <div class="description">
+            <h3>Descripción del punto</h3>
+            <p>{text(fields.get('point_description', ''), 'Sin descripción registrada.')}</p>
+        </div>
+        {f'<div class="links">{links}</div>' if links else ''}
+    ''', number=3))
+
     generator_pages = [('Entorno | Generadores Vivienda', housing_cards, housing_count), ('Entorno | Generadores Empleo', employment_cards, employment_count)]
     if students_count:  # sin generadores de estudiantes no sale la diapositiva
         pages_n = -(-students_count // 4)           # hasta 4 por diapositiva, repartidas parejo
@@ -1556,9 +1573,36 @@ def render_with_info(fields, sheets, images):
 
     if fields.get('microsaturation_enabled') == 'Sí':
         micro_present = [images.get(f'microsaturation_image_{i}') for i in range(1, 6) if images.get(f'microsaturation_image_{i}')]
-        micro_html = (gallery_html(micro_present, alt='Foto de microsaturación') if micro_present
-                      else '<div class="empty-note">Registra fotos de microsaturación para visualizarlas aquí.</div>')
-        slides.append(slide('Microsaturación adicional', micro_html, number=None))
+        if micro_present:
+            for micro_image in micro_present:
+                slides.append(slide('Microsaturación adicional', full_image_layout(micro_image, '', 'Foto de microsaturación'), number=None))
+        else:
+            slides.append(slide('Microsaturación adicional', '''
+                <div class="empty-note">Registra fotos de microsaturación para visualizarlas aquí.</div>
+            ''', number=None))
+
+    capex_image = images.get('layout_image')
+    capex_has_comments = bool(fields.get('capex_comments'))
+    capex_size = image_size(capex_image) if capex_image else None
+    if capex_size:
+        # la imagen ocupa casi toda la diapositiva: se ajusta a su proporción real y la tarjeta queda pegada a ella (sin bordes de sobra)
+        capex_w, capex_h = fit_in_box(capex_size[0], capex_size[1], 12.5 - .1, (5.62 if capex_has_comments else 6.28) - .1)
+        capex_html = f'''
+        <div class="single-asset-layout capex-full">
+            <div class="asset-card capex-full-card" style="width:{capex_w + .1:.3f}in;height:{capex_h + .1:.3f}in">
+                {media(capex_image, 'asset-image', 'Carga la foto de layout / CAPEX', 'Layout y CAPEX')}
+            </div>
+        </div>'''
+    else:
+        capex_html = f'''
+        <div class="single-asset-layout">
+            <div class="asset-card single-asset-card">
+                {media(images.get('layout_image'), 'asset-image', 'Carga la foto de layout / CAPEX', 'Layout y CAPEX')}
+            </div>
+        </div>'''
+    slides.append(slide('Layout · Capex', f'''{capex_html}
+        {f'<div class="comment-ribbon"><span>COMENTARIOS</span><p>{text(fields.get("capex_comments", ""), "")}</p></div>' if fields.get('capex_comments') else ''}
+    ''', number=6))
 
     slides.append(slide('Tienda Hermana', f'''
         <div class="sister-layout">
